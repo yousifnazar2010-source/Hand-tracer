@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>تتبّع الأيادي</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1B1F3B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="تتبّع الأيادي">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#1B1F3B;
+  --panel:#262B52;
+  --cream:#F5F0E1;
+  --muted:#A9ADCB;
+  --f1:#FF6B6B;--f2:#FFC145;--f3:#4ECDC4;--f4:#6C8CFF;--f5:#C77DFF;
+}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:var(--ink);color:var(--cream);font-family:'Tajawal',system-ui,-apple-system,'Segoe UI',sans-serif;overflow:hidden}
+#app{position:fixed;inset:0;display:flex;flex-direction:column}
+#stage{position:relative;flex:1;min-height:0;background:#0f1226}
+#c{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#c.mirror{transform:scaleX(-1)}
+#v{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+#status{
+  position:absolute;top:calc(env(safe-area-inset-top,0px) + 12px);inset-inline:0;margin-inline:auto;width:max-content;max-width:90%;
+  background:rgba(27,31,59,.78);padding:7px 16px;border-radius:999px;font-size:15px;font-weight:500
+}
+#bar{
+  background:var(--panel);padding:14px 18px calc(env(safe-area-inset-bottom,0px) + 14px);
+  display:flex;align-items:center;justify-content:space-between;gap:12px
+}
+#count{display:flex;align-items:baseline;gap:10px}
+#num{font-size:64px;font-weight:800;line-height:1;min-width:1ch;font-variant-numeric:tabular-nums}
+#lbl{font-size:16px;color:var(--muted)}
+button{
+  font:inherit;font-weight:500;font-size:16px;color:var(--cream);background:transparent;
+  border:1.5px solid var(--muted);border-radius:12px;padding:12px 16px;cursor:pointer
+}
+button:active{background:rgba(255,255,255,.1)}
+button:focus-visible{outline:3px solid var(--f2);outline-offset:2px}
+#intro{
+  position:absolute;inset:0;z-index:5;background:var(--ink);display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:22px;padding:32px;text-align:center
+}
+#intro h1{font-size:40px;font-weight:800}
+#intro p{font-size:18px;color:var(--muted);max-width:26ch;line-height:1.7}
+#dots{display:flex;gap:10px}
+#dots i{width:18px;height:18px;border-radius:50%;display:block}
+#go{background:var(--cream);color:var(--ink);border:none;font-weight:800;font-size:20px;padding:16px 36px;border-radius:14px}
+#go:active{background:#e4ddc6}
+#go[disabled]{opacity:.6}
+#err{color:#FF9B9B;font-size:15px;max-width:30ch;line-height:1.6;min-height:1.6em}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <video id="v" playsinline muted></video>
+    <div id="status">جاهز</div>
+    <div id="intro">
+      <div id="dots" aria-hidden="true">
+        <i style="background:var(--f1)"></i><i style="background:var(--f2)"></i><i style="background:var(--f3)"></i><i style="background:var(--f4)"></i><i style="background:var(--f5)"></i>
+      </div>
+      <h1>تتبّع الأيادي</h1>
+      <p>وجّه الكاميرا على يدك. كل إصبع ياخذ لونه، والتطبيق يعدّ الأصابع المرفوعة.</p>
+      <button id="go">شغّل الكاميرا</button>
+      <div id="err" role="alert"></div>
+    </div>
+  </div>
+  <div id="bar">
+    <div id="count"><span id="num">0</span><span id="lbl">أصابع مرفوعة</span></div>
+    <button id="flip">بدّل الكاميرا</button>
+  </div>
+</div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const $ = id => document.getElementById(id);
+const v = $("v"), c = $("c"), ctx = c.getContext("2d");
+const statusEl = $("status"), numEl = $("num"), errEl = $("err"), goBtn = $("go");
+
+const FINGERS = [
+  { c: "#FF6B6B", p: [1, 2, 3, 4] },
+  { c: "#FFC145", p: [5, 6, 7, 8] },
+  { c: "#4ECDC4", p: [9, 10, 11, 12] },
+  { c: "#6C8CFF", p: [13, 14, 15, 16] },
+  { c: "#C77DFF", p: [17, 18, 19, 20] }
+];
+const PALM = [0, 1, 5, 9, 13, 17, 0];
+
+let landmarker = null, stream = null, facing = "user", lastT = -1, looping = false;
+
+function setStatus(t) { statusEl.textContent = t; }
+
+async function loadModel() {
+  const fileset = await FilesetResolver.forVisionTasks(WASM);
+  const make = delegate => HandLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: "VIDEO",
+    numHands: 2
+  });
+  try { landmarker = await make("GPU"); }
+  catch (e) { landmarker = await make("CPU"); }
+}
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 720 } },
+    audio: false
+  });
+  v.srcObject = stream;
+  await v.play();
+  c.width = v.videoWidth;
+  c.height = v.videoHeight;
+  c.classList.toggle("mirror", facing === "user");
+}
+
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+function fingersUp(lm) {
+  const w = c.width, h = c.height;
+  const P = lm.map(p => ({ x: p.x * w, y: p.y * h }));
+  let n = 0;
+  if (dist(P[4], P[17]) > dist(P[3], P[17]) * 1.1) n++;
+  for (let i = 1; i < 5; i++) {
+    const f = FINGERS[i].p;
+    if (dist(P[f[3]], P[0]) > dist(P[f[1]], P[0]) * 1.05) n++;
+  }
+  return n;
+}
+
+function line(pts, color, width, alpha = 1) {
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+function drawHand(lm) {
+  const w = c.width, h = c.height;
+  const P = lm.map(p => ({ x: p.x * w, y: p.y * h }));
+  const base = Math.max(3, w / 160);
+  line(PALM.map(i => P[i]), "#F5F0E1", base, 0.7);
+  FINGERS.forEach((f, i) => {
+    const chain = i === 0 ? f.p.map(k => P[k]) : [P[f.p[0]], ...f.p.slice(1).map(k => P[k])];
+    line(chain, f.c, base * 1.6);
+    f.p.forEach((k, j) => {
+      ctx.fillStyle = f.c;
+      ctx.beginPath();
+      ctx.arc(P[k].x, P[k].y, base * (j === 3 ? 2.2 : 1.5), 0, Math.PI * 2);
+      ctx.fill();
+    });
+  });
+  ctx.fillStyle = "#F5F0E1";
+  ctx.beginPath();
+  ctx.arc(P[0].x, P[0].y, base * 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function loop() {
+  if (!looping) return;
+  requestAnimationFrame(loop);
+  if (!landmarker || v.readyState < 2 || v.currentTime === lastT) return;
+  lastT = v.currentTime;
+  ctx.drawImage(v, 0, 0, c.width, c.height);
+  const res = landmarker.detectForVideo(v, performance.now());
+  const hands = res.landmarks || [];
+  let total = 0;
+  hands.forEach(lm => { drawHand(lm); total += fingersUp(lm); });
+  numEl.textContent = total;
+  setStatus(hands.length === 0 ? "ما في يد قدّام الكاميرا" : hands.length === 1 ? "يد وحدة" : "يدين");
+}
+
+function explain(e) {
+  if (!window.isSecureContext) return "افتح الصفحة من رابط https حتى تشتغل الكاميرا.";
+  if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) return "لازم تسمح للكاميرا من إعدادات المتصفح.";
+  if (e && e.name === "NotFoundError") return "ما لقيت كاميرا بالجهاز.";
+  return "صار خطأ بالتحميل. تأكد من الإنترنت وجرّب مرة ثانية.";
+}
+
+goBtn.addEventListener("click", async () => {
+  errEl.textContent = "";
+  goBtn.disabled = true;
+  goBtn.textContent = "جاري التحميل…";
+  try {
+    if (!landmarker) await loadModel();
+    await startCamera();
+    $("intro").classList.add("hide");
+    looping = true;
+    loop();
+  } catch (e) {
+    errEl.textContent = explain(e);
+    goBtn.disabled = false;
+    goBtn.textContent = "جرّب مرة ثانية";
+  }
+});
+
+$("flip").addEventListener("click", async () => {
+  facing = facing === "user" ? "environment" : "user";
+  try { await startCamera(); }
+  catch (e) { facing = facing === "user" ? "environment" : "user"; setStatus("ما تشتغل هاي الكاميرا"); }
+});
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible" && looping && stream && stream.getVideoTracks()[0].readyState === "ended") {
+    try { await startCamera(); } catch (e) { setStatus("اضغط بدّل الكاميرا"); }
+  }
+});
+</script>
+</body>
+</html>
